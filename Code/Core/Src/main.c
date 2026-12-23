@@ -23,6 +23,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include <stdio.h>
+#include <string.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -78,58 +79,14 @@ static void MX_TIM15_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 #define OLED_ADDR (0x3C << 1)
-
-static void OLED_Init(void)
-{
-    uint8_t c[] = {0x00, 0xAE, 0x8D, 0x14, 0x20, 0x00,
-                   0x81, 0x7F, 0xA4, 0xAF};
-    HAL_I2C_Master_Transmit(&hi2c2, OLED_ADDR, c, sizeof(c), 100);
-}
-
-// The 20 timer pins, used as plain outputs
-static GPIO_TypeDef *const PORTS[] = {GPIOA, GPIOB, GPIOC, GPIOD, GPIOE, GPIOF};
-static const uint16_t PINS[] = {
-    GPIO_PIN_5 | GPIO_PIN_10,
-    GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_10,
-    GPIO_PIN_6 | GPIO_PIN_7 | GPIO_PIN_8 | GPIO_PIN_9,
-    GPIO_PIN_4 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14 | GPIO_PIN_15,
-    GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_9 | GPIO_PIN_11,
-    GPIO_PIN_9 | GPIO_PIN_10
-};
-
-static void Resistors_Set(GPIO_PinState state)
-{
-    for (int i = 0; i < 6; i++)
-        HAL_GPIO_WritePin(PORTS[i], PINS[i], state);
-}
-
-static void IO_Init(void)
-{
-    GPIO_InitTypeDef g = {0};
-
-    Resistors_Set(GPIO_PIN_RESET);       // start OFF
-    g.Mode = GPIO_MODE_OUTPUT_PP;
-    g.Pull = GPIO_NOPULL;
-    g.Speed = GPIO_SPEED_FREQ_LOW;
-    for (int i = 0; i < 6; i++) {
-        g.Pin = PINS[i];
-        HAL_GPIO_Init(PORTS[i], &g);
-    }
-
-    HAL_GPIO_WritePin(GPIOE, GPIO_PIN_2, GPIO_PIN_SET);   // released
-    g.Pin = GPIO_PIN_2;                  // encoder button
-    g.Mode = GPIO_MODE_OUTPUT_OD;
-    HAL_GPIO_Init(GPIOE, &g);
-}
-
-static uint8_t Encoder_Read(void)
-{
-    return (HAL_GPIO_ReadPin(GPIOF, GPIO_PIN_2) << 1) |
-            HAL_GPIO_ReadPin(GPIOE, GPIO_PIN_3);
-}
+#define N_ADC 21
+#define N_CAL 6
+#define DATA_PAGES 2
+#define CAL_ADDR  0x0807F800UL     // last 2 KB of flash
+#define CAL_MAGIC 0xCA11B001UL
 
 static const char CHARS[] =
-    " >AFMNORaegilnorstu0123456789.BCEPVx";
+    " >AFMNORaegilnorstu0123456789.BCEPVxDId";
 static const uint8_t FONT[][5] = {
  {0,0,0,0,0},                  {0x00,0x41,0x22,0x14,0x08},
  {0x7E,0x11,0x11,0x11,0x7E},   {0x7F,0x09,0x09,0x09,0x01},
@@ -149,10 +106,10 @@ static const uint8_t FONT[][5] = {
  {0x00,0x60,0x60,0x00,0x00},   {0x7F,0x49,0x49,0x49,0x36},
  {0x3E,0x41,0x41,0x41,0x22},   {0x7F,0x49,0x49,0x49,0x41},
  {0x7F,0x09,0x09,0x09,0x06},   {0x1F,0x20,0x40,0x20,0x1F},
- {0x44,0x28,0x10,0x28,0x44}
+ {0x44,0x28,0x10,0x28,0x44},   {0x7F,0x41,0x41,0x22,0x1C},
+ {0x00,0x41,0x7F,0x41,0x00},   {0x38,0x44,0x44,0x48,0x7F}
 };
 
-#define N_ADC 21
 typedef struct {
     const char *name;
     ADC_HandleTypeDef *adc;
@@ -173,50 +130,103 @@ static const Input IN[N_ADC] = {
  {"PE13",&hadc3,ADC_CHANNEL_3}
 };
 
-// returns tenths of a volt, -1 on error
-static int Read_Tenths(const Input *in)
-{
-    ADC_ChannelConfTypeDef c = {0};
-    c.Channel = in->ch;
-    c.Rank = ADC_REGULAR_RANK_1;
-    c.SamplingTime = ADC_SAMPLETIME_247CYCLES_5;
-    c.SingleDiff = ADC_SINGLE_ENDED;
-    c.OffsetNumber = ADC_OFFSET_NONE;
-    if (HAL_ADC_ConfigChannel(in->adc, &c) != HAL_OK) return -1;
+// hundredths: ADC max, ADC min, I max, I min, V max, V min
+static uint16_t cal[N_CAL] = {330, 0, 1000, 0, 4800, 0};
+static const char *CAL_NAME[N_CAL] = {
+    "Max V ADC", "Min V ADC", "Max I Node",
+    "Min I Node", "Max V Node", "Min V Node"
+};
 
-    uint32_t sum = 0;
-    for (int i = 0; i < 16; i++) {
-        HAL_ADC_Start(in->adc);
-        if (HAL_ADC_PollForConversion(in->adc, 10) != HAL_OK) return -1;
-        sum += HAL_ADC_GetValue(in->adc);
-    }
-    HAL_ADC_Stop(in->adc);
-    return (sum / 16 * 480 + 2047) / 4095;   // 4095 = 48.0 V
+static int measuring = 0, cur = 0, edit = 0, digit = 0;
+static uint8_t fb[1025];
+static volatile int detents = 0, event = 0;
+
+typedef struct { uint32_t magic; uint16_t v[N_CAL]; } Store;
+
+static void Cal_Load(void)
+{
+    const Store *s = (const Store *)CAL_ADDR;
+    if (s->magic == CAL_MAGIC) memcpy(cal, s->v, sizeof(cal));
 }
 
-static uint8_t fb[1025];
+static void Cal_Save(void)
+{
+    Store s = {CAL_MAGIC, {0}};
+    memcpy(s.v, cal, sizeof(cal));
+    if (memcmp(&s, (const void *)CAL_ADDR, sizeof(s)) == 0) return;
 
-#define PER_PAGE 16
-#define DATA_PAGES ((N_ADC + PER_PAGE - 1) / PER_PAGE)
+    uint64_t w[2];
+    memcpy(w, &s, sizeof(w));
+    FLASH_EraseInitTypeDef e = {0};
+    e.TypeErase = FLASH_TYPEERASE_PAGES;
+    e.Banks = READ_BIT(FLASH->OPTR, FLASH_OPTR_DBANK) ? FLASH_BANK_2
+                                                      : FLASH_BANK_1;
+    e.Page = 127;
+    e.NbPages = 1;
+
+    uint32_t err;
+    HAL_FLASH_Unlock();
+    __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_ALL_ERRORS);
+    if (HAL_FLASHEx_Erase(&e, &err) == HAL_OK) {
+        HAL_FLASH_Program(FLASH_TYPEPROGRAM_DOUBLEWORD, CAL_ADDR + 8, w[1]);
+        HAL_FLASH_Program(FLASH_TYPEPROGRAM_DOUBLEWORD, CAL_ADDR, w[0]);
+    }
+    HAL_FLASH_Lock();
+}
+
+static GPIO_TypeDef *const PORTS[] = {GPIOA, GPIOB, GPIOC, GPIOD, GPIOE, GPIOF};
+static const uint16_t PINS[] = {
+    GPIO_PIN_5 | GPIO_PIN_10,
+    GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_10,
+    GPIO_PIN_6 | GPIO_PIN_7 | GPIO_PIN_8 | GPIO_PIN_9,
+    GPIO_PIN_4 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14 | GPIO_PIN_15,
+    GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_9 | GPIO_PIN_11,
+    GPIO_PIN_9 | GPIO_PIN_10
+};
+
+static void Resistors_Set(GPIO_PinState state)
+{
+    for (int i = 0; i < 6; i++)
+        HAL_GPIO_WritePin(PORTS[i], PINS[i], state);
+}
+
+static void IO_Init(void)
+{
+    GPIO_InitTypeDef g = {0};
+    Resistors_Set(GPIO_PIN_RESET);
+    g.Mode = GPIO_MODE_OUTPUT_PP;
+    for (int i = 0; i < 6; i++) {
+        g.Pin = PINS[i];
+        HAL_GPIO_Init(PORTS[i], &g);
+    }
+    HAL_GPIO_WritePin(GPIOE, GPIO_PIN_2, GPIO_PIN_SET);
+    g.Pin = GPIO_PIN_2;
+    g.Mode = GPIO_MODE_OUTPUT_OD;
+    HAL_GPIO_Init(GPIOE, &g);
+}
+
+static void OLED_Init(void)
+{
+    uint8_t c[] = {0x00, 0xAE, 0x8D, 0x14, 0x20, 0x00,
+                   0x81, 0x7F, 0xA4, 0xAF};
+    HAL_I2C_Master_Transmit(&hi2c2, OLED_ADDR, c, sizeof(c), 100);
+}
 
 static void I2C_Recover(void)
 {
     GPIO_InitTypeDef g = {0};
     HAL_I2C_DeInit(&hi2c2);
-
-    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_4, GPIO_PIN_SET);   // SCL
-    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_8, GPIO_PIN_SET);   // SDA
+    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_4, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_8, GPIO_PIN_SET);
     g.Mode = GPIO_MODE_OUTPUT_OD;
     g.Pin = GPIO_PIN_4; HAL_GPIO_Init(GPIOC, &g);
     g.Pin = GPIO_PIN_8; HAL_GPIO_Init(GPIOA, &g);
-
-    for (int i = 0; i < 9; i++) {      // clock out a stuck slave
+    for (int i = 0; i < 9; i++) {
         HAL_GPIO_WritePin(GPIOC, GPIO_PIN_4, GPIO_PIN_RESET); HAL_Delay(1);
         HAL_GPIO_WritePin(GPIOC, GPIO_PIN_4, GPIO_PIN_SET);   HAL_Delay(1);
     }
     HAL_GPIO_WritePin(GPIOA, GPIO_PIN_8, GPIO_PIN_RESET); HAL_Delay(1);
-    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_8, GPIO_PIN_SET);   // STOP
-
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_8, GPIO_PIN_SET);
     MX_I2C2_Init();
 }
 
@@ -229,6 +239,35 @@ static int OLED_Flush(void)
                                    sizeof(fb), 200) == HAL_OK;
 }
 
+// scaled reading in hundredths (0 to 9999), -1 on error
+static int Read_Scaled(const Input *in)
+{
+    ADC_ChannelConfTypeDef c = {0};
+    c.Channel = in->ch;
+    c.Rank = ADC_REGULAR_RANK_1;
+    c.SamplingTime = ADC_SAMPLETIME_247CYCLES_5;
+    c.SingleDiff = ADC_SINGLE_ENDED;
+    c.OffsetNumber = ADC_OFFSET_NONE;
+    if (cal[0] <= cal[1]) return -1;
+    if (HAL_ADC_ConfigChannel(in->adc, &c) != HAL_OK) return -1;
+
+    uint32_t sum = 0;
+    for (int i = 0; i < 16; i++) {
+        HAL_ADC_Start(in->adc);
+        if (HAL_ADC_PollForConversion(in->adc, 10) != HAL_OK) return -1;
+        sum += HAL_ADC_GetValue(in->adc);
+    }
+    HAL_ADC_Stop(in->adc);
+
+    int isV = (in->adc == &hadc1 && in->ch == ADC_CHANNEL_11);
+    float hi = cal[isV ? 4 : 2], lo = cal[isV ? 5 : 3];
+    float pin = sum / 16.0f * 330.0f / 4095.0f;
+    float r = lo + (pin - cal[1]) * (hi - lo) / (cal[0] - cal[1]);
+    if (r < 0) r = 0;
+    if (r > 9999) r = 9999;
+    return (int)(r + 0.5f);
+}
+
 static void OLED_Print(int row, int x, const char *s)
 {
     uint8_t *p = &fb[1 + row * 128 + x];
@@ -238,10 +277,10 @@ static void OLED_Print(int row, int x, const char *s)
                 for (int c = 0; c < 5; c++) p[c] = FONT[k][c];
 }
 
-// menu: cur = row. measuring: cur = page, 0 is Exit
-static void OLED_Draw(int measuring, int cur)
+static void OLED_Draw(void)
 {
-    for (int i = 0; i < 1025; i++) fb[i] = 0;
+    char s[16];
+    memset(fb, 0, sizeof(fb));
     fb[0] = 0x40;
 
     if (!measuring) {
@@ -249,45 +288,62 @@ static void OLED_Draw(int measuring, int cur)
         OLED_Print(2, 12, "All Resistors OFF");
         OLED_Print(4, 12, "Measuring");
         OLED_Print(cur * 2, 0, ">");
-    } else if (cur == 0) {
-        OLED_Print(0, 0, ">");
+    } else if (cur <= N_CAL) {
         OLED_Print(0, 12, "Exit");
+        for (int i = 0; i < N_CAL; i++) {
+            OLED_Print(i + 1, 12, CAL_NAME[i]);
+            snprintf(s, sizeof(s), "%02d.%02d", cal[i] / 100, cal[i] % 100);
+            OLED_Print(i + 1, 92, s);
+        }
+        OLED_Print(cur, 0, ">");
+        if (edit) {
+            int ch = digit < 2 ? digit : digit + 1;   // skip the point
+            uint8_t *p = &fb[1 + cur * 128 + 92 + ch * 6];
+            for (int c = 0; c < 6; c++) {
+                if (edit == 2) p[c] ^= 0xFF;
+                else if (c < 5) p[c] |= 0x80;
+            }
+        }
     } else {
-        int first = (cur - 1) * PER_PAGE;
-        for (int n = 0; n < PER_PAGE && first + n < N_ADC; n++) {
+        int first = (cur - N_CAL - 1) * 16;
+        for (int n = 0; n < 16 && first + n < N_ADC; n++) {
             const Input *in = &IN[first + n];
-            char s[16];
-            int v = Read_Tenths(in);
+            int v = Read_Scaled(in);
             if (v < 0) snprintf(s, sizeof(s), "%-4s  Err", in->name);
-            else snprintf(s, sizeof(s), "%-4s%3d.%d", in->name, v / 10, v % 10);
+            else snprintf(s, sizeof(s), "%-4s%3d.%02d",
+                          in->name, v / 100, v % 100);
             OLED_Print(n % 8, n < 8 ? 0 : 68, s);
         }
     }
+
     if (!OLED_Flush()) {
         I2C_Recover();
         OLED_Init();
-        if (!OLED_Flush())
-            Resistors_Set(GPIO_PIN_RESET);   // screen dead: fail safe
+        if (!OLED_Flush()) Resistors_Set(GPIO_PIN_RESET);
     }
 }
 
-// returns 1 once per press; must be released before it can fire again
+static uint8_t Encoder_Read(void)
+{
+    return (HAL_GPIO_ReadPin(GPIOF, GPIO_PIN_2) << 1) |
+            HAL_GPIO_ReadPin(GPIOE, GPIO_PIN_3);
+}
+
 static int Button_Pressed(void)
 {
     static int stage = 0, armed = 0, low = 0;
     static uint32_t t = 0;
     uint32_t wait = stage == 0 ? 10 : stage == 1 ? 2 : 5;
-
     if (HAL_GetTick() - t < wait) return 0;
     t = HAL_GetTick();
 
-    if (stage == 0) {            // drain C36
+    if (stage == 0) {
         HAL_GPIO_WritePin(GPIOE, GPIO_PIN_2, GPIO_PIN_RESET);
         stage = 1;
-    } else if (stage == 1) {     // let go
+    } else if (stage == 1) {
         HAL_GPIO_WritePin(GPIOE, GPIO_PIN_2, GPIO_PIN_SET);
         stage = 2;
-    } else {                     // read after it settles
+    } else {
         stage = 0;
         if (HAL_GPIO_ReadPin(GPIOE, GPIO_PIN_2)) {
             low = 0;
@@ -299,16 +355,15 @@ static int Button_Pressed(void)
     return 0;
 }
 
-static volatile int detents = 0;
-
-// replaces HAL's default tick function, runs every 1 ms
+// runs every 1 ms, so redraws can't block the knob or button
 void HAL_IncTick(void)
 {
     static const int8_t step[16] = {0,-1,1,0, 1,0,0,-1, -1,0,0,1, 0,1,-1,0};
     static uint8_t prev = 3;
     static int count = 0;
+    static uint32_t lastPress = 0;
 
-    uwTick += uwTickFreq;        // keeps HAL_Delay working
+    uwTick += uwTickFreq;
 
     uint8_t now = Encoder_Read();
     if (now != prev) {
@@ -318,6 +373,15 @@ void HAL_IncTick(void)
             if (count >= 2) detents++;
             if (count <= -2) detents--;
             count = 0;
+        }
+    }
+    if (Button_Pressed()) {
+        if (lastPress && uwTick - lastPress < 400) {
+            event = 2;              // double press
+            lastPress = 0;
+        } else {
+            event = 1;
+            lastPress = uwTick;
         }
     }
 }
@@ -367,12 +431,12 @@ int main(void)
   HAL_ADCEx_Calibration_Start(&hadc1, ADC_SINGLE_ENDED);
   HAL_ADCEx_Calibration_Start(&hadc2, ADC_SINGLE_ENDED);
   HAL_ADCEx_Calibration_Start(&hadc3, ADC_SINGLE_ENDED);
+  Cal_Load();
   IO_Init();
   HAL_Delay(100);
   OLED_Init();
-  int measuring = 0, cur = 0;
   uint32_t refresh = HAL_GetTick();
-  OLED_Draw(measuring, cur);
+  OLED_Draw();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -386,32 +450,49 @@ int main(void)
 	  int redraw = 0;
 
 	  __disable_irq();
-	  int d = detents;
+	  int d = detents, ev = event;
 	  detents = 0;
+	  event = 0;
 	  __enable_irq();
 
 	  if (d) {
-	      int max = measuring ? DATA_PAGES : 2;
-	      int old = cur;
-	      cur += d;
-	      if (cur < 0) cur = 0;
-	      if (cur > max) cur = max;
-	      redraw = (cur != old);
-	  }
-
-	  if (Button_Pressed()) {
-	      if (!measuring) {
-	          if (cur == 0) Resistors_Set(GPIO_PIN_SET);
-	          if (cur == 1) Resistors_Set(GPIO_PIN_RESET);
-	          if (cur == 2) { measuring = 1; cur = 0; redraw = 1; }
-	      } else if (cur == 0) {
-	          measuring = 0; cur = 2; redraw = 1;
+	      redraw = 1;
+	      if (edit == 2) {
+	          static const int W[4] = {1000, 100, 10, 1};
+	          int i = cur - 1, old = cal[i] / W[digit] % 10;
+	          int nu = ((old + d) % 10 + 10) % 10;
+	          cal[i] += (nu - old) * W[digit];
+	      } else if (edit == 1) {
+	          digit += d;
+	          if (digit < 0) digit = 0;
+	          if (digit > 3) digit = 3;
+	      } else {
+	          int max = measuring ? N_CAL + DATA_PAGES : 2;
+	          cur += d;
+	          if (cur < 0) cur = 0;
+	          if (cur > max) cur = max;
 	      }
 	  }
 
-	  if (measuring && cur > 0 && HAL_GetTick() - refresh >= 500) redraw = 1;
+	  if (ev) {
+	      redraw = 1;
+	      if (edit) {
+	          if (ev == 2) { edit = 0; Cal_Save(); }
+	          else edit = (edit == 1) ? 2 : 1;
+	      } else if (!measuring) {
+	          if (cur == 0) Resistors_Set(GPIO_PIN_SET);
+	          if (cur == 1) Resistors_Set(GPIO_PIN_RESET);
+	          if (cur == 2) { measuring = 1; cur = 0; }
+	      } else if (cur == 0) {
+	          measuring = 0; cur = 2;
+	      } else if (cur <= N_CAL) {
+	          edit = 1; digit = 0;
+	      }
+	  }
+
+	  if (measuring && cur > N_CAL && HAL_GetTick() - refresh >= 500) redraw = 1;
 	  if (redraw) {
-	      OLED_Draw(measuring, cur);
+	      OLED_Draw();
 	      refresh = HAL_GetTick();
 	  }
 	  HAL_Delay(1);
