@@ -1,0 +1,58 @@
+* ============================================================================
+* MOSFET RCD snubber + high-side switch + RL load
+* Open this .cir file directly in LTspice and run the transient analysis.
+*
+* Circuit retained from the supplied Draft2.asc / KiCad design:
+*   - 48 V DC bus
+*   - Two GSGN0648 N-MOSFETs in parallel
+*   - 39 ohm series gate resistor
+*   - 68 nF snubber capacitor
+*   - 10 kohm snubber resistor, with SBR1U200P1 in parallel
+*   - 0.8 uH series load inductance and 10 ohm load resistance
+*
+* Gate drive is expressed as VGS (gate-to-source), not gate-to-ground.
+* The 0-to-10 V pulse is therefore referenced to VOUT (the common source).
+* ============================================================================
+
+.include "MOSFET_RCD_LoadBank_models.lib"
+
+.param FSW=20k
+.param DUTY=0.50
+.param TPER={1/FSW}
+.param TON={DUTY*TPER}
+.param VBUS=48
+.param VGS_ON=10
+.param R_SNUB=10k
+.param C_SNUB=68n
+.param R_LOAD=10
+.param L_LOAD=0.8u
+
+* High-side drain supply and load
+VBUS_SRC DRAIN 0 {VBUS}
+LLOAD VOUT NLOAD {L_LOAD} Rser=1m
+RLOAD NLOAD 0 {R_LOAD}
+
+* Parallel MOSFET pair (same D, G and S nodes)
+M1 DRAIN GATE VOUT GSGN0648
+M2 DRAIN GATE VOUT GSGN0648
+
+* Floating gate driver: V(GDRV,VOUT) = 0 to 10 V
+VDRV GDRV VOUT PULSE(0 {VGS_ON} 10u 20n 20n {TON} {TPER})
+RGATE GDRV GATE 39
+
+* RCD snubber topology from the KiCad circuit:
+* capacitor from drain to snubber node; R and diode from snubber node to source.
+CSNUB DRAIN SNUB {C_SNUB}
+RSNUB SNUB VOUT {R_SNUB}
+* SBR1U200P1 subcircuit pins are anode, cathode: anode at VOUT, cathode at SNUB.
+XDSNUB VOUT SNUB SBR1U200P1
+
+* Analysis and saved waveforms
+.options plotwinsize=0
+.tran 0 2m 0 10n startup
+.save V(DRAIN) V(VOUT) V(GATE) V(GATE,VOUT) V(SNUB) I(LLOAD)
+.meas tran VDS_PEAK MAX V(DRAIN,VOUT)
+.meas tran VGS_PEAK MAX V(GATE,VOUT)
+.meas tran ILOAD_PEAK MAX I(LLOAD)
+
+.end

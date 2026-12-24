@@ -1,0 +1,39 @@
+* ============================================================================
+* MOSFET_RCD_LoadBank_models.lib
+* Models used by MOSFET_RCD_LoadBank.cir
+*
+* GSGN0648: LTspice VDMOS approximation derived from the Good-Ark datasheet.
+* This is NOT a manufacturer-supplied SPICE model. See README for assumptions.
+*
+* SBR1U200P1: manufacturer-provided Diodes Inc. SPICE subcircuit.
+* Pin order: 1 = anode, 2 = cathode.
+* Model text retained with the supplier's notice.
+* ============================================================================
+
+.model GSGN0648 VDMOS (Nchan Vto=1.6 Kp=60 Rd=3m Rs=3m Rg=0.8
++ Cgdmax=100p Cgdmin=30p A=0.5 Cgs=945p Cjo=250p Vj=0.8 M=0.5
++ Is=8p N=1.5 TT=27n BV=65 IBV=1u )
+
+* DIODES INCORPORATED AND ITS AFFILIATED COMPANIES AND SUBSIDIARIES
+* PROVIDE THESE SPICE MODELS AND DATA (COLLECTIVELY, THE "SM DATA") "AS IS"
+* WITHOUT REPRESENTATIONS OR WARRANTIES, EXPRESS OR IMPLIED, INCLUDING ANY
+* WARRANTY OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE. TO THE
+* MAXIMUM EXTENT PERMITTED BY LAW, DIODES SHALL NOT BE LIABLE FOR DAMAGES
+* ARISING OUT OF OR IN CONNECTION WITH THE PRODUCTION OR USE OF THE SM DATA.
+*
+* TITLE=SBR1U200P1
+* DATE=5/02/2016
+* ORIGIN=DZSL_DPG_SU
+* SIMULATOR=SIMETRIX
+* VERSION=2
+*
+.SUBCKT SBR1U200P1 1 2
+D1 1 2 Dsch
+D2 1 2 Dpn
+.MODEL Dsch D(IS=55n RS=1.8 BV=201 IBV=50u CJO=355p M=.41 VJ=.41 N=1.05 ISR=20n IKF=10m TRS1=.001 XTI1=3 TT=50n EG=.6 TIKF=.1)
+.MODEL Dpn D(IS=8p IKF=30m BV=250 N=1 TT=50n EG=1.12 RS=.008 ISR=.1n)
+.ENDS SBR1U200P1
+
+* Copyright (c) 2016 Diodes Incorporated.
+* These models are supplied free of charge for research and design and may be
+* used or copied intact (including this notice) for that purpose only.
