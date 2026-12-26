@@ -1,58 +1,69 @@
-* ============================================================================
-* MOSFET RCD snubber + high-side switch + RL load
-* Open this .cir file directly in LTspice and run the transient analysis.
-*
-* Circuit retained from the supplied Draft2.asc / KiCad design:
-*   - 48 V DC bus
-*   - Two GSGN0648 N-MOSFETs in parallel
-*   - 39 ohm series gate resistor
-*   - 68 nF snubber capacitor
-*   - 10 kohm snubber resistor, with SBR1U200P1 in parallel
-*   - 0.8 uH series load inductance and 10 ohm load resistance
-*
-* Gate drive is expressed as VGS (gate-to-source), not gate-to-ground.
-* The 0-to-10 V pulse is therefore referenced to VOUT (the common source).
-* ============================================================================
+* Load bank MOSFET board - matches current schematic
+* Keep MOSFET_RCD_LoadBank_models.lib in the same folder
+.include MOSFET_RCD_LoadBank_models.lib
 
-.include "MOSFET_RCD_LoadBank_models.lib"
+* PWM test. Dropout test: FSW=1, DUTY=0.5, use the slow .tran below
+.param FSW=1k DUTY=0.95
+.param RSNUB=10k RGS=100k RLOAD=10 LLOAD=5.8u
 
-.param FSW=20k
-.param DUTY=0.50
-.param TPER={1/FSW}
-.param TON={DUTY*TPER}
-.param VBUS=48
-.param VGS_ON=10
-.param R_SNUB=10k
-.param C_SNUB=68n
-.param R_LOAD=10
-.param L_LOAD=0.8u
+* Supplies (LSUP = assumed wiring inductance)
+VBUS SUP 0 48
+LSUP SUP VIN 200n
+RSUP SUP VIN 10
+V12 VCC 0 12
+VPWM IN 0 PULSE(0 3.3 100u 100n 100n {DUTY/FSW} {1/FSW})
+* Recommended input caps (not on schematic yet): remove * to add
+*CIN VIN NC 100u
+*RCIN NC 0 50m
 
-* High-side drain supply and load
-VBUS_SRC DRAIN 0 {VBUS}
-LLOAD VOUT NLOAD {L_LOAD} Rser=1m
-RLOAD NLOAD 0 {R_LOAD}
+* ACS711 current path
+RSENSE VIN DRAIN 0.6m
 
-* Parallel MOSFET pair (same D, G and S nodes)
+* MOSFETs, gate resistor, gate-source resistor
 M1 DRAIN GATE VOUT GSGN0648
 M2 DRAIN GATE VOUT GSGN0648
+R5 HO GATE 39
+RGS GATE VOUT {RGS}
 
-* Floating gate driver: V(GDRV,VOUT) = 0 to 10 V
-VDRV GDRV VOUT PULSE(0 {VGS_ON} 10u 20n 20n {TON} {TPER})
-RGATE GDRV GATE 39
+* Bootstrap
+XD3 VCC VB SBR1U200P1
+C4 VB VOUT 4.7u
 
-* RCD snubber topology from the KiCad circuit:
-* capacitor from drain to snubber node; R and diode from snubber node to source.
-CSNUB DRAIN SNUB {C_SNUB}
-RSNUB SNUB VOUT {R_SNUB}
-* SBR1U200P1 subcircuit pins are anode, cathode: anode at VOUT, cathode at SNUB.
-XDSNUB VOUT SNUB SBR1U200P1
+* Simplified IRS10752: UVLO 9V on / 8V off, 80uA quiescent
+VONE ONE 0 1
+SUV ONE OK VB VOUT SWUV
+ROK OK 0 100k
+BCTL CTL 0 V=if(V(IN)>1.5 & V(OK)>0.5, 1, 0)
+BNCTL NCTL 0 V=1-V(CTL)
+SHI VB HO CTL 0 SWHI
+SLO HO VOUT NCTL 0 SWLO
+BQ VB VOUT I=if(V(VB,VOUT)>2, 80u, 0)
+.model SWUV SW(Ron=1 Roff=100Meg Vt=8.5 Vh=0.5)
+.model SWHI SW(Ron=75 Roff=100Meg Vt=0.5 Vh=0.1)
+.model SWLO SW(Ron=50 Roff=100Meg Vt=0.5 Vh=0.1)
 
-* Analysis and saved waveforms
+* RCD snubber
+C2 SNUB VOUT 68n
+R3 DRAIN SNUB {RSNUB}
+XD1 DRAIN SNUB SBR1U200P1
+
+* Load, plus LED branch
+L1 VOUT NL {LLOAD}
+RL NL 0 {RLOAD}
+RLED VOUT 0 22k
+* Recommended flyback diode: remove * to add
+*XDFW 0 VOUT SBR1U200P1
+
+.tran 0 5m 0 100n startup
+* Dropout test instead: .tran 0 600m 0 20u startup
 .options plotwinsize=0
-.tran 0 2m 0 10n startup
-.save V(DRAIN) V(VOUT) V(GATE) V(GATE,VOUT) V(SNUB) I(LLOAD)
-.meas tran VDS_PEAK MAX V(DRAIN,VOUT)
-.meas tran VGS_PEAK MAX V(GATE,VOUT)
-.meas tran ILOAD_PEAK MAX I(LLOAD)
 
+* MOSFET heating (steady-state estimate)
+.param TA=25 RTHJA=60
+BP1 P1 0 V=V(DRAIN,VOUT)*Id(M1)
+BP2 P2 0 V=V(DRAIN,VOUT)*Id(M2)
+.meas TRAN PAVG1 AVG V(P1) FROM=2m TO=5m
+.meas TRAN PAVG2 AVG V(P2) FROM=2m TO=5m
+.meas TRAN TJ1 PARAM TA+PAVG1*RTHJA
+.meas TRAN TJ2 PARAM TA+PAVG2*RTHJA
 .end
