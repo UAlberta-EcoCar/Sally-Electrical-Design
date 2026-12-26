@@ -1,108 +1,93 @@
-# Load Bank
+# Load Bank 
 
-Our old load bank was a box of manual switches. This project automates it with a **Mother Board** that controls a set of **MOSFET daughter boards**.
+(A.I Can Summarize and Make a Step-by-Step Procedure to Follow)
 
-> ⚠️ **Safety:** Connect and check everything with the load power off. "All Resistors ON" switches every output at once. Resistors and MOSFETs can get very hot.
+The load bank replaces a box of manual switches. A **Mother Board** (STM32) controls several **MOSFET Boards**, each switching one resistor to load a fuel cell.
 
-## Hardware
+Solder one MOSFET Board (V2), then follow ["TESTING Procedures.md"](TESTING Procedures.md). The Mother Board (V1) is already tested and programmed, so it needs **no testing**, and the MOSFET test does not use it (although you can as well, up to you).
 
-### Mother Board
-- STM32G474 microcontroller
-- OLED display and rotary encoder
-- Output (PWM-capable) and ADC pins for the MOSFET boards
-- USB-C (Can be used for power)
+## How it works
 
-| Power stage | Output |
-|---|---|
-| eFuse (16–28 V input) | Protected input |
-| Buck converter | 12 V |
-| Buck converter | 5 V |
-| LDO | 3.3 V |
+```
+48 V in (J3) → current sensor → MOSFETs → V_OUT (J4) → 10 Ω resistor → supply negative
+```
 
-### MOSFET Board
-- N-channel MOSFETs as high-side switches
-- Hall effect sensor for current measurement
-- Op-amp voltage follower for voltage measurement
-- RDC snubber to limit transients
+A gate driver switches the MOSFETs with **1 kHz PWM**. The board reports current and output voltage as 0–3.3 V signals.
 
-**Rating:** 48 V, 5 A average per board. MOSFET heat dissipation limits how far the current can be raised.
+|Current Linearization|Voltage Linearization|
+|0-5A|0-48V|
+|1.65-1.875V|0-2.34V|
 
-The board is designed to be operated with 1KHz PWM with high duty cycle.
+> ⚠️ **PWM only, 95 % duty maximum.** A constant HIGH signal turns the MOSFETs off after a fraction of a second.
 
-### How the boards communicate
-1. The Mother Board sends a signal to turn on a MOSFET.
-2. Current flows through the MOSFET to the load.
-3. The sensors send voltage and current readings back to the ADC pins.
+**Ratings:** 48 V, 5 A average.
 
-## Getting Started
+## Mother Board
 
-### Connections
-- **Board power (16–28 V):** _DC Jack_
-- **MOSFET boards:** _IDC Cables_
-- **Load supply and resistors:** _Fuel Cell, and 10 Ω Resistors_
+STM32G474 with an OLED and rotary encoder. Power it with 16–28 V on the DC jack (J3), or over USB-C.
 
-### Flashing
-1. Open the project in STM32CubeIDE.
-2. Connect an ST-LINK to SWDIO, SWCLK and GND.
-3. Power the board and click **Run**.
+> ⚠️ The menu's **All Resistors ON** is a constant HIGH, not PWM. Do not use it with a MOSFET Board.
 
-### Using the menu
-Turn the knob to move and press to select.
+### Which header goes to which MOSFET Board
 
-| Menu item | What it does |
-|---|---|
-| All Resistors ON | Switches all outputs on (not PWM)|
-| All Resistors OFF | Switches all outputs off |
-| Measuring | Opens calibration settings and readings |
+**1×2 headers:** pin 1 = current (from board J1 pin 2), pin 2 = PWM (to board J1 pin 1).
 
-To go back from Measuring, select **Exit**.
+| Header | Current | PWM | Header | Current | PWM |
+|---|---|---|---|---|---|
+| J1 | PE13 | PC8 | J13 | PB11 | PD15 |
+| J4 | PB0 | PA10 | J14 | PB15 | PC6 |
+| J5 | PC0 | PB4 | J15 | PB2 | PC9 |
+| J6 | PF1 | PB5 | J16 | PB1 | PD4 |
+| J7 | PC1 | PE4 | J17 | PC2 | PF9 |
+| J8 | PC3 | PE5 | J18 | PA1 | PD14 |
+| J9 | PA0 | PF10 | J19 | PA2 | PD12 |
+| J10 | PA3 | PD13 | J20 | PA4 | PA5 |
+| J11 | PA6 | PE9 | J28 | PC5 | PB10 |
+| J12 | PA7 | PE11 | | | |
 
-### Calibration
-1. In Measuring, select a setting and press.
-2. Turn to choose a digit, then press.
-3. Turn to change it, then press to confirm.
-4. Double press to save and leave the setting.
+**J23 (the one channel with voltage sensing):**
 
-Values are saved to flash and survive power loss.
+| J23 pin | STM32 | Connects to board J1 |
+|---|---|---|
+| 1 | PC7 (PWM) | pin 1 |
+| 2 | PB14 (current) | pin 2 |
+| 3 | PB12 (voltage) | pin 3 |
 
-| Setting | Applies to |
-|---|---|
-| Max / Min Voltage (ADC) | Voltage at the pin, for all inputs |
-| Max / Min Current (Node) | Current inputs (every input except PB12) |
-| Max / Min Voltage (Node) | Voltage input (PB12) |
+**Power headers J21 and J22:** pin 1 = GND, pin 2 = 3.3 V, pin 3 = 12 V. This is the reverse of the board's J2, so wire pin 1 to pin 3, 2 to 2, and 3 to 1.
 
-## Software
+**Programming header J26:** pin 2 SWCLK, pin 4 SWDIO, pin 6 GND, pin 8 3.3 V.
 
-The firmware is written in C using STM32 HAL.
+## MOSFET Board connectors (J1 and J2 are 1.00 mm pitch)
 
-### Improvements (Tentative)
-- Split the code into modules
-- Control resistors individually
-- Add PWM control
-- Add overcurrent and overvoltage shutoff
-- Send measurements to a PC over USB
+| Connector | Pin 1 | Pin 2 | Pin 3 |
+|---|---|---|---|
+| J1 signals | PWM in | Current out | Voltage out |
+| J2 power | +12 V | +3.3 V | GND |
+| J3 | 48 V in (both tabs) | | |
+| J4 | V_OUT (both tabs) | | |
 
-## Versions
+> ⚠️ J2 is in the **reverse order** of the Mother Board's J21/J22. Never connect them straight across.
 
-Mother Board **V1** with MOSFET Board **V2**.
+**Ground:** J2 pin 3 is the signal and logic ground (it links to the Mother Board). It is too small for power current, so also connect negative 48V lead to MOSFET GND pin.
 
-## Hardware Improvements (Un-organized)
-- Optimize RCD snubber to have a lower dissipation time, allowing for higher PWM freq
-- Add a hardware emergency stop
-- Add encoder decoupling caps and a button pull-down resistor
-- Reduce and standardize the BOM
-- Match Mother board resistor and capacitor footprints to their sizes
-- Reduce capacitor count and size in the first power stage
-- Consider a smaller STM32 with a GPIO expander
-- Change size of via's in main board to reduce cost
-- Change hall effect sensor to a lower amperage one (increases resolution)
-- Use 80V - 100V NMOS instead of the 65V currently used
-- Standardize diode, cap, and resistor selection
-- I can downsize the 10K MOSFET Power resistor by a lot (size and value)
-- Add decoupling caps on the mother board for every ADC pin (place close to micro-controller)
-- Add a lot of capacitors to utilize pwm for the mosfet boards (decrease pwm duty cycle and increase frequency to emulate a load as if it's a smaller or bigger load). This allows us to use let MOSFET boards, resistors and decrease mother board size
-- Figure out a way to neatly connect main board to the mosfet boards
-- Match e-fuse OVLO to 12V buck max voltage
-- Add voltage ADC manual tuning to firmware
-- Add a web UI to firmware so we can set up tests
-- Add a connectivity feature so we can test, gather data, or set up test conditions online
+## MOSFET Board soldering notes
+
+- U1, Q1 and Q2 have pads underneath: use hot air or a hot plate.
+- **Diodes D1, D3, D4:** stripe goes to pad 1. **C9:** positive to the square pad.
+- **Voltage ratings:** C9 and C10 at least 100 V, C4 and C8 at least 25 V, C2 at least 100 V.
+- Suggested order: U1, Q1, Q2 → other surface-mount parts → R3, C9 → connectors and tabs.
+
+## MOSFET Board parts
+
+| Ref | Part / value | Ref | Value |
+|---|---|---|---|
+| U1 | ACS711 (31 A) | R1, R10 | 1k |
+| U4 | IRS10752 | R2, R3 | 10k |
+| U5 | MCP6001 | R4 | 47k |
+| Q1, Q2 | GSGN0648 | R5 | 39 Ω |
+| D1, D3, D4 | SBR1U200P1 | R6, R7 | 390k |
+| D2 | LED | R8, R9 | 20k |
+| J3, J4 | TE 63824-1 | R11 | 100k |
+| C1, C3, C5, C6, C7 | 100 nF | C2 | 68 nF |
+| C4 | 4.7 µF | C8 | 10 µF |
+| C9 | 100 µF | C10 | 1 µF |
